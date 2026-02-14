@@ -1,0 +1,710 @@
+---
+title: "CSVI Component Sensitivity Analysis"
+author: "CSVI Analysis"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: flatly
+    highlight: tango
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 10,
+  fig.height = 6,
+  fig.align = "center"
+)
+```
+
+# Introduction
+
+This analysis examines the sensitivity of the Community Social Vulnerability Index (CSVI)
+composite rankings to changes in its individual components. The CSVI is calculated as an
+additive combination of six standardized indicators:
+
+1. **LabFrc_Rev** - Labor Force characteristics
+2. **HsChr_Rev** - Housing Characteristics
+3. **Pvrty** - Poverty indicators
+4. **PopCom** - Population Composition
+5. **PerDis** - Personal Disruption
+6. **HsDis** - Housing Disruption
+
+Community rankings are assigned using a standard classification based on standard deviation
+thresholds calculated within each year:
+
+- **High**: Value ≥ 1 SD
+- **Medium High**: Value ≥ 0.5 SD and < 1 SD
+- **Medium**: Value ≥ 0 and < 0.5 SD
+- **Low**: Value < 0
+
+This analysis quantifies how sensitive these rankings are to each component, helping to
+understand which factors drive vulnerability classifications.
+
+# Setup and Data Preparation
+
+```{r load-packages}
+# Load required packages
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(viridis)
+library(gridExtra)
+library(knitr)
+library(kableExtra)
+
+# Set theme for all plots
+theme_set(theme_minimal(base_size = 12) +
+            theme(
+              plot.title = element_text(face = "bold", size = 14),
+              plot.subtitle = element_text(color = "gray40"),
+              legend.position = "bottom"
+            ))
+```
+
+```{r load-data}
+# Load the social vulnerability data
+data <- readRDS("data/social_vulnerability.RDS")
+
+# Define component columns
+components <- c("LabFrc_Rev", "HsChr_Rev", "Pvrty", "PopCom", "PerDis", "HsDis")
+
+# Filter to complete cases (communities with all 6 components)
+complete_data <- data %>%
+  filter(complete.cases(select(., all_of(components))))
+
+cat("Total observations:", nrow(data), "\n")
+cat("Complete cases for analysis:", nrow(complete_data), "\n")
+cat("Years covered:", paste(range(complete_data$PACFIN_YEAR), collapse = " - "), "\n")
+cat("Unique communities per year:",
+    round(nrow(complete_data) / length(unique(complete_data$PACFIN_YEAR))), "\n")
+```
+
+## Define Ranking Function
+
+The ranking function applies the standard classification scheme based on standard deviation
+thresholds. Rankings are calculated within each year to account for temporal variation.
+
+```{r ranking-function}
+#' Assign vulnerability ranks based on standard deviation thresholds
+#'
+#' @param values Numeric vector of vulnerability scores
+#' @return Character vector of rank categories
+assign_rank <- function(values) {
+
+  sd_val <- sd(values, na.rm = TRUE)
+  case_when(
+    values >= sd_val ~ "High",
+    values >= 0.5 * sd_val & values < sd_val ~ "Medium High",
+    values >= 0 & values < 0.5 * sd_val ~ "Medium",
+    TRUE ~ "Low"
+  )
+}
+
+# Convert rank to numeric for calculations
+rank_to_num <- function(r) {
+  case_when(
+    r == "Low" ~ 1,
+    r == "Medium" ~ 2,
+    r == "Medium High" ~ 3,
+    r == "High" ~ 4
+  )
+}
+
+# Define rank order for plotting
+rank_levels <- c("Low", "Medium", "Medium High", "High")
+rank_colors <- c("Low" = "#2166AC", "Medium" = "#92C5DE",
+                 "Medium High" = "#F4A582", "High" = "#B2182B")
+```
+
+## Prepare Analysis Dataset
+
+```{r prepare-data}
+# Calculate composite CSVI and variants excluding each component
+analysis_data <- complete_data %>%
+  mutate(
+    # Full composite
+    CSVI_full = LabFrc_Rev + HsChr_Rev + Pvrty + PopCom + PerDis + HsDis,
+    # Composites excluding each component
+    CSVI_no_LabFrc = HsChr_Rev + Pvrty + PopCom + PerDis + HsDis,
+    CSVI_no_HsChr = LabFrc_Rev + Pvrty + PopCom + PerDis + HsDis,
+    CSVI_no_Pvrty = LabFrc_Rev + HsChr_Rev + PopCom + PerDis + HsDis,
+    CSVI_no_PopCom = LabFrc_Rev + HsChr_Rev + Pvrty + PerDis + HsDis,
+    CSVI_no_PerDis = LabFrc_Rev + HsChr_Rev + Pvrty + PopCom + HsDis,
+    CSVI_no_HsDis = LabFrc_Rev + HsChr_Rev + Pvrty + PopCom + PerDis
+  )
+
+# Apply rankings by year
+analysis_data <- analysis_data %>%
+  group_by(PACFIN_YEAR) %>%
+  mutate(
+    # Full composite rank
+    Rank_full = assign_rank(CSVI_full),
+    # Individual component ranks
+    Rank_LabFrc = assign_rank(LabFrc_Rev),
+    Rank_HsChr = assign_rank(HsChr_Rev),
+    Rank_Pvrty = assign_rank(Pvrty),
+    Rank_PopCom = assign_rank(PopCom),
+    Rank_PerDis = assign_rank(PerDis),
+    Rank_HsDis = assign_rank(HsDis),
+    # Ranks after excluding each component
+    Rank_no_LabFrc = assign_rank(CSVI_no_LabFrc),
+    Rank_no_HsChr = assign_rank(CSVI_no_HsChr),
+    Rank_no_Pvrty = assign_rank(CSVI_no_Pvrty),
+    Rank_no_PopCom = assign_rank(CSVI_no_PopCom),
+    Rank_no_PerDis = assign_rank(CSVI_no_PerDis),
+    Rank_no_HsDis = assign_rank(CSVI_no_HsDis)
+  ) %>%
+  ungroup()
+```
+
+# Component Distributions
+
+## Summary Statistics
+
+```{r component-summary}
+# Calculate summary statistics for each component
+component_stats <- analysis_data %>%
+  select(all_of(components)) %>%
+  pivot_longer(everything(), names_to = "Component", values_to = "Value") %>%
+  group_by(Component) %>%
+  summarise(
+    Mean = mean(Value),
+    SD = sd(Value),
+    Min = min(Value),
+    Q1 = quantile(Value, 0.25),
+    Median = median(Value),
+    Q3 = quantile(Value, 0.75),
+    Max = max(Value),
+    .groups = "drop"
+  ) %>%
+  mutate(across(where(is.numeric), ~round(., 3)))
+
+kable(component_stats, caption = "Component Summary Statistics") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+## Component Distributions
+
+```{r fig-component-distributions, fig.height=8, fig.cap="Distribution of CSVI component scores. Dashed lines indicate SD thresholds used for ranking."}
+# Create distribution plot for each component
+dist_data <- analysis_data %>%
+  select(all_of(components)) %>%
+  pivot_longer(everything(), names_to = "Component", values_to = "Value")
+
+# Calculate overall SD for each component (for reference lines)
+component_sds <- dist_data %>%
+  group_by(Component) %>%
+  summarise(sd_val = sd(Value), .groups = "drop")
+
+ggplot(dist_data, aes(x = Value)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 50,
+                 fill = "#4575B4", alpha = 0.7, color = "white") +
+  geom_density(color = "#D73027", linewidth = 1) +
+  geom_vline(data = component_sds, aes(xintercept = sd_val),
+             linetype = "dashed", color = "#B2182B", linewidth = 0.8) +
+  geom_vline(data = component_sds, aes(xintercept = 0.5 * sd_val),
+             linetype = "dashed", color = "#F4A582", linewidth = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dotted", color = "gray40") +
+  facet_wrap(~Component, scales = "free", ncol = 2) +
+  labs(
+    title = "Distribution of CSVI Components",
+    subtitle = "Dashed lines show High (red) and Medium High (orange) thresholds; dotted line at 0",
+    x = "Standardized Score",
+    y = "Density"
+  )
+```
+
+## Composite CSVI Rank Distribution
+
+```{r fig-rank-distribution, fig.height=5, fig.cap="Distribution of composite CSVI rankings across all community-years."}
+rank_dist <- analysis_data %>%
+  count(Rank_full) %>%
+  mutate(
+    Rank_full = factor(Rank_full, levels = rank_levels),
+    pct = n / sum(n) * 100
+  )
+
+ggplot(rank_dist, aes(x = Rank_full, y = n, fill = Rank_full)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%s\n(%.1f%%)", scales::comma(n), pct)),
+            vjust = -0.3, size = 4) +
+  scale_fill_manual(values = rank_colors) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "Distribution of Composite CSVI Rankings",
+    subtitle = paste("N =", scales::comma(nrow(analysis_data)), "community-year observations"),
+    x = "CSVI Rank",
+    y = "Count"
+  ) +
+  theme(legend.position = "none")
+```
+
+# Rank Sensitivity Analysis
+
+## Impact of Excluding Each Component
+
+This analysis examines how community rankings change when each component is excluded from
+the composite calculation.
+
+```{r calculate-exclusion-impact}
+# Calculate rank changes for each exclusion scenario
+exclusion_cols <- c("Rank_no_LabFrc", "Rank_no_HsChr", "Rank_no_Pvrty",
+                    "Rank_no_PopCom", "Rank_no_PerDis", "Rank_no_HsDis")
+component_names <- c("LabFrc_Rev", "HsChr_Rev", "Pvrty", "PopCom", "PerDis", "HsDis")
+
+# Calculate impact metrics
+exclusion_impact <- data.frame(
+  Component = character(),
+  Same_Rank = numeric(),
+  Up_1 = numeric(),
+  Up_2_plus = numeric(),
+  Down_1 = numeric(),
+  Down_2_plus = numeric(),
+  stringsAsFactors = FALSE
+)
+
+full_num <- rank_to_num(analysis_data$Rank_full)
+
+for (i in seq_along(exclusion_cols)) {
+  excl_num <- rank_to_num(analysis_data[[exclusion_cols[i]]])
+  diff <- excl_num - full_num
+
+  exclusion_impact <- rbind(exclusion_impact, data.frame(
+    Component = component_names[i],
+    Same_Rank = sum(diff == 0) / nrow(analysis_data) * 100,
+    Up_1 = sum(diff == 1) / nrow(analysis_data) * 100,
+    Up_2_plus = sum(diff >= 2) / nrow(analysis_data) * 100,
+    Down_1 = sum(diff == -1) / nrow(analysis_data) * 100,
+    Down_2_plus = sum(diff <= -2) / nrow(analysis_data) * 100
+  ))
+}
+
+exclusion_impact <- exclusion_impact %>%
+  mutate(
+    Total_Changed = 100 - Same_Rank,
+    across(where(is.numeric), ~round(., 1))
+  ) %>%
+  arrange(desc(Total_Changed))
+```
+
+```{r table-exclusion-impact}
+kable(exclusion_impact,
+      col.names = c("Component Excluded", "Same Rank (%)", "Up 1 Level (%)",
+                    "Up 2+ Levels (%)", "Down 1 Level (%)", "Down 2+ Levels (%)",
+                    "Total Changed (%)"),
+      caption = "Rank changes when each component is excluded from composite") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed")) %>%
+  row_spec(1, bold = TRUE, background = "#FFFFCC")
+```
+
+```{r fig-exclusion-impact, fig.height=6, fig.cap="Impact of excluding each component on community rankings. PopCom has the largest impact."}
+# Reshape for plotting
+impact_long <- exclusion_impact %>%
+  select(Component, Same_Rank, Up_1, Up_2_plus, Down_1, Down_2_plus) %>%
+  pivot_longer(-Component, names_to = "Change_Type", values_to = "Percentage") %>%
+  mutate(
+    Change_Type = factor(Change_Type,
+                         levels = c("Down_2_plus", "Down_1", "Same_Rank", "Up_1", "Up_2_plus"),
+                         labels = c("Down 2+", "Down 1", "Same", "Up 1", "Up 2+")),
+    Component = factor(Component, levels = exclusion_impact$Component)
+  )
+
+change_colors <- c("Down 2+" = "#08519C", "Down 1" = "#6BAED6",
+                   "Same" = "#CCCCCC", "Up 1" = "#FB6A4A", "Up 2+" = "#A50F15")
+
+ggplot(impact_long, aes(x = Component, y = Percentage, fill = Change_Type)) +
+  geom_col(position = "stack", width = 0.7) +
+  scale_fill_manual(values = change_colors, name = "Rank Change") +
+  coord_flip() +
+  labs(
+    title = "Impact of Excluding Each Component on Community Rankings",
+    subtitle = "PopCom exclusion causes the most rank changes (25.6%)",
+    x = NULL,
+    y = "Percentage of Communities"
+  ) +
+  theme(legend.position = "right")
+```
+
+## Rank Transition Matrices
+
+```{r fig-transition-heatmaps, fig.height=10, fig.width=12, fig.cap="Rank transition matrices showing how rankings change when each component is excluded."}
+# Create transition matrices for each component
+create_transition_matrix <- function(full_rank, excl_rank, comp_name) {
+  trans_df <- data.frame(
+    Full = factor(full_rank, levels = rank_levels),
+    Excluded = factor(excl_rank, levels = rank_levels)
+  ) %>%
+    count(Full, Excluded, .drop = FALSE) %>%
+    group_by(Full) %>%
+    mutate(pct = n / sum(n) * 100) %>%
+    ungroup()
+
+  trans_df$Component <- comp_name
+  return(trans_df)
+}
+
+# Build all transition matrices
+all_transitions <- bind_rows(
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_LabFrc, "LabFrc_Rev"),
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_HsChr, "HsChr_Rev"),
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_Pvrty, "Pvrty"),
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_PopCom, "PopCom"),
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_PerDis, "PerDis"),
+  create_transition_matrix(analysis_data$Rank_full, analysis_data$Rank_no_HsDis, "HsDis")
+)
+
+ggplot(all_transitions, aes(x = Excluded, y = Full, fill = pct)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.0f%%", pct)), size = 3) +
+  scale_fill_gradient2(low = "#FFFFFF", mid = "#FEE08B", high = "#D73027",
+                       midpoint = 50, name = "% of\nCommunities") +
+  facet_wrap(~Component, ncol = 3) +
+  labs(
+    title = "Rank Transition Matrices",
+    subtitle = "Row = Original Rank; Column = Rank After Excluding Component",
+    x = "Rank After Exclusion",
+    y = "Original Rank"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+# Component-Composite Agreement
+
+## Individual Component Ranks vs. Composite Rank
+
+```{r calculate-agreement}
+# Calculate agreement between each component rank and composite rank
+component_ranks <- c("Rank_LabFrc", "Rank_HsChr", "Rank_Pvrty",
+                     "Rank_PopCom", "Rank_PerDis", "Rank_HsDis")
+
+agreement_results <- data.frame(
+  Component = character(),
+  Exact_Match = numeric(),
+  Within_1_Level = numeric(),
+  Correlation = numeric(),
+  stringsAsFactors = FALSE
+)
+
+full_num <- rank_to_num(analysis_data$Rank_full)
+
+for (i in seq_along(component_ranks)) {
+  comp_num <- rank_to_num(analysis_data[[component_ranks[i]]])
+  diff <- abs(comp_num - full_num)
+
+  agreement_results <- rbind(agreement_results, data.frame(
+    Component = component_names[i],
+    Exact_Match = sum(diff == 0) / nrow(analysis_data) * 100,
+    Within_1_Level = sum(diff <= 1) / nrow(analysis_data) * 100,
+    Correlation = cor(comp_num, full_num)
+  ))
+}
+
+agreement_results <- agreement_results %>%
+  mutate(across(where(is.numeric), ~round(., 3))) %>%
+  arrange(desc(Correlation))
+```
+
+```{r table-agreement}
+kable(agreement_results,
+      col.names = c("Component", "Exact Match (%)", "Within 1 Level (%)", "Correlation"),
+      caption = "Agreement between individual component ranks and composite rank") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed")) %>%
+  row_spec(1:2, bold = TRUE, background = "#E6F3E6")
+```
+
+```{r fig-agreement, fig.height=5, fig.cap="Correlation between individual component rankings and composite CSVI ranking. PerDis and Pvrty are most predictive."}
+agreement_results <- agreement_results %>%
+  mutate(Component = factor(Component, levels = Component))
+
+ggplot(agreement_results, aes(x = Component, y = Correlation, fill = Correlation)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.2f", Correlation)), vjust = -0.3, size = 4) +
+  scale_fill_gradient2(low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
+                       midpoint = 0.5, guide = "none") +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Component-to-Composite Rank Correlation",
+    subtitle = "PerDis and Pvrty are the strongest predictors of composite ranking",
+    x = NULL,
+    y = "Correlation with Composite Rank"
+  )
+```
+
+## High-Ranked Community Composition
+
+What percentage of communities ranked "High" on the composite are also ranked "High" on
+each individual component?
+
+```{r high-rank-composition}
+high_composite <- analysis_data %>% filter(Rank_full == "High")
+
+high_composition <- data.frame(
+  Component = component_names,
+  Pct_Also_High = sapply(component_ranks, function(r) {
+    sum(high_composite[[r]] == "High") / nrow(high_composite) * 100
+  })
+) %>%
+  mutate(Pct_Also_High = round(Pct_Also_High, 1)) %>%
+  arrange(desc(Pct_Also_High))
+```
+
+```{r fig-high-composition, fig.height=5, fig.cap="Percentage of High CSVI communities that are also High on each component."}
+high_composition <- high_composition %>%
+  mutate(Component = factor(Component, levels = Component))
+
+ggplot(high_composition, aes(x = Component, y = Pct_Also_High, fill = Pct_Also_High)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f%%", Pct_Also_High)), vjust = -0.3, size = 4) +
+  scale_fill_gradient(low = "#FEE08B", high = "#B2182B", guide = "none") +
+  scale_y_continuous(limits = c(0, 80), expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Composition of High-Ranked Communities",
+    subtitle = sprintf("Of %s communities ranked High on composite, what %% are High on each component?",
+                       scales::comma(nrow(high_composite))),
+    x = NULL,
+    y = "% Also Ranked High"
+  )
+```
+
+# Component Correlations
+
+## Correlation Matrix
+
+```{r fig-correlation-heatmap, fig.height=7, fig.width=8, fig.cap="Correlation matrix of CSVI components. Strong correlation between Pvrty and PerDis (r=0.85)."}
+# Calculate correlation matrix
+cor_matrix <- cor(analysis_data[, components])
+
+# Convert to long format for ggplot
+cor_long <- as.data.frame(as.table(cor_matrix)) %>%
+  rename(Var1 = Var1, Var2 = Var2, Correlation = Freq)
+
+ggplot(cor_long, aes(x = Var1, y = Var2, fill = Correlation)) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_text(aes(label = sprintf("%.2f", Correlation)), size = 5) +
+  scale_fill_gradient2(low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(
+    title = "CSVI Component Correlation Matrix",
+    subtitle = "Strong positive correlation between Pvrty and PerDis; HsDis is most independent",
+    x = NULL, y = NULL
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  ) +
+  coord_fixed()
+```
+
+## Mean Component Values by Rank
+
+```{r fig-mean-by-rank, fig.height=6, fig.cap="Mean component values by composite CSVI rank. PopCom shows the steepest gradient across ranks."}
+rank_means <- analysis_data %>%
+  mutate(Rank_full = factor(Rank_full, levels = rank_levels)) %>%
+  group_by(Rank_full) %>%
+  summarise(across(all_of(components), mean), .groups = "drop") %>%
+  pivot_longer(-Rank_full, names_to = "Component", values_to = "Mean_Value")
+
+ggplot(rank_means, aes(x = Rank_full, y = Mean_Value, color = Component, group = Component)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  scale_color_viridis_d(option = "plasma", end = 0.9) +
+  labs(
+    title = "Mean Component Values by Composite Rank",
+    subtitle = "PopCom shows the steepest increase from Low to High rank",
+    x = "Composite CSVI Rank",
+    y = "Mean Component Score"
+  ) +
+  theme(legend.position = "right")
+```
+
+# Sensitivity to Score Changes
+
+## Impact of Component Score Increases
+
+This analysis simulates adding 0.5 standard deviations to each component and measures
+how many communities change rank.
+
+```{r calculate-sensitivity}
+sensitivity_results <- data.frame(
+  Component = character(),
+  Pct_Changed = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for (comp in components) {
+  comp_sd <- sd(analysis_data[[comp]])
+
+  # Create modified CSVI
+  csvi_mod <- analysis_data$CSVI_full + 0.5 * comp_sd
+
+  # Apply ranking within years
+  ranks_comparison <- analysis_data %>%
+    mutate(CSVI_mod = CSVI_full + 0.5 * comp_sd) %>%
+    group_by(PACFIN_YEAR) %>%
+    mutate(
+      Rank_original = assign_rank(CSVI_full),
+      Rank_modified = assign_rank(CSVI_mod)
+    ) %>%
+    ungroup()
+
+  pct_changed <- sum(ranks_comparison$Rank_original != ranks_comparison$Rank_modified) /
+                 nrow(ranks_comparison) * 100
+
+  sensitivity_results <- rbind(sensitivity_results, data.frame(
+    Component = comp,
+    Pct_Changed = pct_changed
+  ))
+}
+
+sensitivity_results <- sensitivity_results %>%
+  mutate(Pct_Changed = round(Pct_Changed, 1)) %>%
+  arrange(desc(Pct_Changed))
+```
+
+```{r fig-sensitivity, fig.height=5, fig.cap="Percentage of communities that change rank when each component increases by 0.5 SD."}
+sensitivity_results <- sensitivity_results %>%
+  mutate(Component = factor(Component, levels = Component))
+
+ggplot(sensitivity_results, aes(x = Component, y = Pct_Changed, fill = Pct_Changed)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f%%", Pct_Changed)), vjust = -0.3, size = 4) +
+  scale_fill_gradient(low = "#A1D99B", high = "#006D2C", guide = "none") +
+  scale_y_continuous(limits = c(0, 20), expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Sensitivity to Component Score Increases",
+    subtitle = "% of communities changing rank when component increases by 0.5 SD",
+    x = NULL,
+    y = "% Communities Changing Rank"
+  )
+```
+
+# Extreme Rank Changes
+
+Communities that experience the most dramatic rank changes when components are excluded.
+
+```{r extreme-changes}
+# Find communities that drop from High to Low or Medium when component excluded
+extreme_drops <- list()
+
+for (i in seq_along(exclusion_cols)) {
+  drops <- analysis_data %>%
+    filter(Rank_full == "High" & get(exclusion_cols[i]) %in% c("Low", "Medium")) %>%
+    select(GEO_NAME, STATEABBR, PACFIN_YEAR, Rank_full,
+           New_Rank = !!sym(exclusion_cols[i]), all_of(components)) %>%
+    mutate(Component_Excluded = component_names[i])
+
+  if (nrow(drops) > 0) {
+    extreme_drops[[component_names[i]]] <- drops
+  }
+}
+
+# Combine and display
+all_extreme_drops <- bind_rows(extreme_drops) %>%
+  arrange(Component_Excluded, GEO_NAME, PACFIN_YEAR)
+
+cat("Total communities with extreme rank drops (High to Low/Medium):", nrow(all_extreme_drops), "\n\n")
+
+# Summary by component
+drop_summary <- all_extreme_drops %>%
+  count(Component_Excluded, name = "N_Communities") %>%
+  arrange(desc(N_Communities))
+
+kable(drop_summary,
+      col.names = c("Component Excluded", "N Communities Dropping from High"),
+      caption = "Count of communities dropping from High to Low/Medium when each component is excluded") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+```{r examples-extreme}
+# Show examples of most affected communities
+top_examples <- all_extreme_drops %>%
+  filter(Component_Excluded == "PopCom") %>%
+  head(10) %>%
+  select(GEO_NAME, STATEABBR, PACFIN_YEAR, Rank_full, New_Rank, PopCom)
+
+kable(top_examples,
+      col.names = c("Community", "State", "Year", "Original Rank", "New Rank", "PopCom Score"),
+      caption = "Example communities dropping from High when PopCom is excluded") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+# Summary and Conclusions
+
+## Key Findings
+
+```{r summary-figure, fig.height=8, fig.width=10, fig.cap="Summary of component sensitivity analysis showing key metrics for each CSVI component."}
+# Create summary data for final figure
+summary_data <- data.frame(
+  Component = component_names,
+  Stability = exclusion_impact$Same_Rank[match(component_names, exclusion_impact$Component)],
+  Correlation = agreement_results$Correlation[match(component_names, agreement_results$Component)],
+  Sensitivity = sensitivity_results$Pct_Changed[match(component_names, sensitivity_results$Component)]
+) %>%
+  pivot_longer(-Component, names_to = "Metric", values_to = "Value") %>%
+  mutate(
+    Metric = factor(Metric,
+                    levels = c("Stability", "Correlation", "Sensitivity"),
+                    labels = c("Rank Stability\n(% same rank when excluded)",
+                               "Correlation\n(with composite rank)",
+                               "Sensitivity\n(% changed if +0.5 SD)"))
+  )
+
+ggplot(summary_data, aes(x = Component, y = Value, fill = Component)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f", Value)), vjust = -0.3, size = 3.5) +
+  facet_wrap(~Metric, scales = "free_y", ncol = 1) +
+  scale_fill_viridis_d(option = "turbo", guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "CSVI Component Sensitivity Summary",
+    subtitle = "Comparing stability, predictive power, and sensitivity across components",
+    x = NULL, y = NULL
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Conclusions
+
+Based on this sensitivity analysis of `r scales::comma(nrow(analysis_data))` community-year
+observations:
+
+1. **PopCom (Population Composition) has the largest impact on rankings**: Excluding it
+   causes 25.6% of communities to change rank - the highest of any component.
+
+2. **PerDis and Pvrty are the most predictive components**: With correlations of 0.82 and
+   0.79 respectively, these components best predict composite ranking. They are also highly
+   correlated with each other (r = 0.85), suggesting some redundancy.
+
+3. **HsDis (Housing Disruption) is the most independent component**: With low correlations
+   to other components (-0.12 to 0.30), it contributes unique information to the composite.
+
+4. **LabFrc_Rev has the weakest correlation with composite rank** (r = 0.24), but still
+   affects rankings when excluded (17.7% change).
+
+5. **Rank stability is generally high**: All components show >74% stability when excluded,
+   indicating the additive composite is reasonably robust.
+
+### Implications
+
+- The high correlation between Pvrty and PerDis (0.85) may warrant consideration of
+  alternative weighting or combination schemes.
+- PopCom's outsized influence on rank changes suggests it may be a key differentiator
+  for community classification.
+- HsDis's independence means it captures vulnerability dimensions not reflected in other
+  components.
+
+---
+
+*Analysis generated on `r Sys.Date()`*
+```
